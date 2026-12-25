@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
@@ -64,7 +65,35 @@ func PrepareRequestBilling(c *gin.Context, info *relaycommon.RelayInfo) *types.N
 		logger.LogInfo(c, common.LogText("model %s is free, skipping pre-consume", info.OriginModelName))
 		return nil
 	}
-	return service.PreConsumeBilling(c, priceData.QuotaToPreConsume, info)
+	preConsumedQuota := priceData.QuotaToPreConsume
+	if preConsumedQuota == 0 && minimumPreConsumeQuota(info, priceData) > 0 {
+		// A finite token must reserve at least one quota so concurrent requests
+		// cannot all pass when fractional estimates truncate to zero.
+		preConsumedQuota = 1
+	}
+	return service.PreConsumeBilling(c, preConsumedQuota, info)
+}
+
+func minimumPreConsumeQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData) int {
+	if info == nil || info.TokenId == 0 || info.TokenUnlimited || info.IsPlayground {
+		return 0
+	}
+	if priceData.FreeModel || priceData.GroupRatioInfo.GroupRatio <= 0 {
+		return 0
+	}
+	if info.TieredBillingSnapshot != nil {
+		return 1
+	}
+	if priceData.UsePrice {
+		if priceData.ModelPrice > 0 {
+			return 1
+		}
+		return 0
+	}
+	if priceData.ModelRatio > 0 {
+		return 1
+	}
+	return 0
 }
 
 // RefundFailedRequestBilling applies the common final-failure policy after all

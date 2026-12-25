@@ -26,7 +26,7 @@ func TestKnowledgeAssistantPreparesBilledChat(t *testing.T) {
 		}
 		require.NoError(t, common.UnmarshalBodyReusable(c, &payload))
 		assert.Equal(t, "model-a", payload.Model)
-		assert.Equal(t, 32, payload.MaxTokens)
+		assert.Equal(t, 32768, payload.MaxTokens)
 		require.Len(t, payload.Messages, 2)
 		assert.Equal(t, "system", payload.Messages[0].Role)
 		assert.Contains(t, payload.Messages[0].Content, "untrusted data")
@@ -35,7 +35,7 @@ func TestKnowledgeAssistantPreparesBilledChat(t *testing.T) {
 		assert.NotContains(t, payload.Messages[1].Content, "irrelevant-document")
 		c.Status(http.StatusNoContent)
 	})
-	body := `{"model":"model-a","question":"营业收入如何","max_tokens":32,"context":"backtest-result","documents":[{"id":"report","text":"营业收入增长"},{"id":"other","text":"irrelevant-document"}]}`
+	body := `{"model":"model-a","question":"营业收入如何","max_tokens":32768,"context":"backtest-result","documents":[{"id":"report","text":"营业收入增长"},{"id":"other","text":"irrelevant-document"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/agent", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()

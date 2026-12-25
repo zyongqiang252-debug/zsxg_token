@@ -64,9 +64,7 @@ test('replacing a token updates the index rebuild estimate and the actual next r
       <KnowledgeSearch {...props} token='replacement-token' />
     </QueryClientProvider>
   )
-  expect(
-    screen.getByText('Embedding requests for this search: 2')
-  ).toBeVisible()
+  expect(screen.getByText('Maximum embedding requests: 2')).toBeVisible()
   await user.click(screen.getByRole('button', { name: 'Semantic search' }))
   await screen.findByRole('button', { name: 'Ask agent using these passages' })
   expect(fetchMock).toHaveBeenCalledTimes(4)

@@ -31,7 +31,7 @@ func PrepareKnowledgeAssistant() gin.HandlerFunc {
 		data, err := io.ReadAll(body)
 		_ = body.Close()
 		if err != nil || common.Unmarshal(data, &req) != nil || strings.TrimSpace(req.Model) == "" ||
-			len(req.Model) > 200 || strings.TrimSpace(req.Question) == "" || utf8.RuneCountInString(req.Question) > 1000 || len(req.Context) > 20_000 || req.MaxTokens < 1 || req.MaxTokens > 4096 {
+			len(req.Model) > 200 || strings.TrimSpace(req.Question) == "" || utf8.RuneCountInString(req.Question) > 1000 || len(req.Context) > 20_000 || req.MaxTokens < 1 || req.MaxTokens > 32768 {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "Invalid parameters", "type": "invalid_request_error"}})
 			return
 		}

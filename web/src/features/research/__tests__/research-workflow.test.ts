@@ -98,6 +98,11 @@ test('processes every character including the unmatched tail before synthesizing
     end: 6005,
   })
   expect(progress).toHaveBeenLastCalledWith(3, 3)
+  expect(
+    vi
+      .mocked(fetch)
+      .mock.calls.map((call) => JSON.parse(String(call[1]?.body)).max_tokens)
+  ).toEqual([8192, 8192, 16384])
   expect(serializeReport(report)).not.toContain('secret')
   expect(readReport(serializeReport(report))).toEqual(report)
 })

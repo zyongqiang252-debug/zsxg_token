@@ -11,6 +11,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -20,6 +21,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -120,6 +122,48 @@ func TestImageRequestReservesFinalQuantityBeforeUpstream(t *testing.T) {
 				assert.Equal(t, tc.body, string(info.BillingRequestInput.Body))
 				assert.Equal(t, 1, *info.BillingRequestInput.ImageCount)
 			}
+		})
+	}
+}
+
+func TestPrepareRequestBillingReservesFiniteTokenWhenEstimateIsZero(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	ratio_setting.InitRatioSettings()
+	previousCountToken := constant.CountToken
+	constant.CountToken = false
+	t.Cleanup(func() {
+		constant.CountToken = previousCountToken
+	})
+
+	for _, tc := range []struct {
+		name      string
+		model     string
+		unlimited bool
+		tokenID   int
+		wantHeld  int
+	}{
+		{name: "finite token reserves a minimum hold", model: "gpt-4o-mini", tokenID: 7, wantHeld: 1},
+		{name: "free model does not reserve", model: "mj_inpaint", tokenID: 7},
+		{name: "unlimited token does not pre-consume", model: "gpt-4o-mini", unlimited: true, tokenID: 7},
+		{name: "request without a token is not charged", model: "gpt-4o-mini"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			ctx.Set("group", "default")
+
+			reservation := &imageReservation{limit: 10}
+			info := &relaycommon.RelayInfo{
+				OriginModelName: tc.model,
+				UserGroup:       "default",
+				UsingGroup:      "default",
+				TokenId:         tc.tokenID,
+				TokenUnlimited:  tc.unlimited,
+				Billing:         reservation,
+			}
+
+			require.Nil(t, PrepareRequestBilling(ctx, info))
+			assert.Equal(t, tc.wantHeld, reservation.held)
 		})
 	}
 }

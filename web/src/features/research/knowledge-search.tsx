@@ -37,11 +37,12 @@ import { handleServerError } from '@/lib/handle-server-error'
 import { requireServerSuccess } from '@/lib/server-error-message'
 import { useAuthStore } from '@/stores/auth-store'
 
+import { documentCache, clearDocumentIndexes } from './document-index'
 import { ReportEditor } from './research-report-editor'
 import type { ResearchReport, SavedDocument } from './research-workflow'
 import {
   answerPassages,
-  semanticChunks,
+  chunkCount as countChunks,
   semanticSearch,
   type SemanticIndex,
   type SemanticPassage,
@@ -52,6 +53,7 @@ export function KnowledgeSearch(props: {
   documents: SavedDocument[]
   allDocuments: SavedDocument[]
   model: string
+  tokenId?: number
   token: string
   disabled: boolean
   onBusyChange: (busy: boolean) => void
@@ -62,7 +64,10 @@ export function KnowledgeSearch(props: {
   const [query, setQuery] = useState('')
   const [embeddingModel, setEmbeddingModel] = useState('')
   const [result, setResult] = useState<SemanticPassage[] | null>(null)
-  const [report, setReport] = useState<ResearchReport | null>(null)
+  const [report, setReport] = useState<{
+    title: string
+    value: ResearchReport
+  } | null>(null)
   const [revision, setRevision] = useState(0)
   const [error, setError] = useState('')
   const [source, setSource] = useState<SemanticPassage | null>(null)
@@ -82,14 +87,14 @@ export function KnowledgeSearch(props: {
     return () => {
       abortRef.current?.abort()
     }
-  }, [corpusKey, embeddingModel, ownerId])
+  }, [corpusKey, ownerId])
   useEffect(() => {
     setIndex(null)
     abortRef.current?.abort()
-  }, [props.token])
+  }, [props.token, props.tokenId, embeddingModel])
   const chunkCount = useMemo(() => {
     try {
-      return semanticChunks(props.documents).length
+      return countChunks(props.documents)
     } catch {
       return 0
     }
@@ -104,6 +109,7 @@ export function KnowledgeSearch(props: {
         return {
           mode,
           ownerId,
+          title: query,
           report: await answerPassages({
             question: query,
             passages: result ?? [],
@@ -154,7 +160,19 @@ export function KnowledgeSearch(props: {
           })),
         }
       }
+      if (!ownerId) throw new Error('Missing account')
+      let credential = props.tokenId ? `id:${props.tokenId}` : ''
+      if (globalThis.crypto?.subtle) {
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          new TextEncoder().encode(props.token.trim())
+        )
+        credential = `digest:${[...new Uint8Array(digest)].join('.')}`
+      }
       const data = await semanticSearch({
+        cache: credential
+          ? documentCache(ownerId, embeddingModel, credential)
+          : undefined,
         documents: props.documents,
         query,
         model: embeddingModel,
@@ -172,7 +190,7 @@ export function KnowledgeSearch(props: {
       if (useAuthStore.getState().auth.user?.id !== data.ownerId) return
       if (data.mode === 'semantic' && 'index' in data) setIndex(data.index)
       if (data.mode === 'answer' && data.report) {
-        setReport(data.report)
+        setReport({ title: data.title, value: data.report })
         setRevision((value) => value + 1)
       } else {
         setResult(data.passages ?? [])
@@ -181,6 +199,7 @@ export function KnowledgeSearch(props: {
     },
     onError: (failure) => {
       if (abortRef.current?.signal.aborted) return
+      setIndex(null)
       setError(
         t(
           'Unable to search or answer. Try keyword search or check the model configuration.'
@@ -234,7 +253,8 @@ export function KnowledgeSearch(props: {
           onChange={(event) => {
             setQuery(event.target.value)
             setResult(null)
-            setReport(null)
+            setSource(null)
+            setError('')
           }}
         />
         <Label htmlFor='embedding-model'>{t('Embedding model')}</Label>
@@ -247,12 +267,12 @@ export function KnowledgeSearch(props: {
         />
         <p className='text-muted-foreground text-sm'>
           {t(
-            'Semantic search sends document passages to the selected embedding provider and is billed by token usage. The index is reused only in this session.'
+            'Semantic search bills new passages and each query. This browser caches vectors and offsets when available. Search again for each question.'
           )}
         </p>
         {!!chunkCount && (
           <p className='text-sm'>
-            {t('Embedding requests for this search: {{count}}', {
+            {t('Maximum embedding requests: {{count}}', {
               count: formatNumber(
                 index &&
                   index.key === corpusKey &&
@@ -292,14 +312,19 @@ export function KnowledgeSearch(props: {
           <Button
             type='button'
             variant='outline'
-            disabled={props.disabled || job.isPending || !index}
+            disabled={props.disabled || job.isPending || !ownerId}
             onClick={() => {
+              if (ownerId) {
+                void clearDocumentIndexes(ownerId).catch(() =>
+                  setError(t('Unable to complete the request'))
+                )
+              }
               setIndex(null)
               setResult(null)
               setReport(null)
             }}
           >
-            {t('Clear session index')}
+            {t('Clear my indexes on this browser')}
           </Button>
           {job.isPending && (
             <Button
@@ -371,12 +396,7 @@ export function KnowledgeSearch(props: {
         {!!result?.length && (
           <Button
             type='button'
-            disabled={
-              props.disabled ||
-              job.isPending ||
-              !props.token.trim() ||
-              !props.model.trim()
-            }
+            disabled={blocked || !props.token.trim() || !props.model.trim()}
             onClick={() => run('answer')}
           >
             {t('Ask agent using these passages')}
@@ -385,8 +405,8 @@ export function KnowledgeSearch(props: {
         {report && ownerId && (
           <ReportEditor
             key={revision}
-            report={report}
-            title={query}
+            report={report.value}
+            title={report.title}
             documents={props.allDocuments}
             ownerId={ownerId}
             knowledgeBase={knowledgeBase}

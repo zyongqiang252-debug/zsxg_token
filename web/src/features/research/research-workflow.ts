@@ -147,7 +147,7 @@ export async function runResearch(options: {
         task,
         context,
         question: `Process all provided material. Output language: ${options.language}.`,
-        max_tokens: task === 'notes' ? 2048 : 4096,
+        max_tokens: task === 'notes' ? 8192 : 16384,
         documents,
         reasoning_effort: options.model
           .trim()

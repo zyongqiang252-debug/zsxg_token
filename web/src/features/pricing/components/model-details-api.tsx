@@ -47,6 +47,7 @@ import {
   type SupportedParameter,
 } from '../lib/mock-stats'
 import { replaceModelInPath } from '../lib/model-helpers'
+import { sampleBaseUrl } from '../lib/sample-base-url'
 import type { PricingModel } from '../types'
 
 // ---------------------------------------------------------------------------
@@ -488,7 +489,7 @@ function CodeSamplesSection(props: {
   }
 
   const code = buildSample(lang, activeEndpoint.type, {
-    baseUrl,
+    baseUrl: sampleBaseUrl(baseUrl, activeEndpoint.type, activeEndpoint.path),
     apiKeyEnv: 'NEW_API_KEY',
     modelName: props.model.model_name || '',
     endpointType: activeEndpoint.type,

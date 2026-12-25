@@ -31,10 +31,131 @@ import { api } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { ResearchAssistant } from '../index'
+import { KnowledgeSearch } from '../knowledge-search'
 
 beforeEach(() => {
   useAuthStore.getState().auth.setUser({ id: 1, username: 'test', role: 1 })
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
+})
+
+test('selects an account token and model without copying credentials', async () => {
+  const fetchModels = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ data: [{ id: 'available-chat' }] }),
+  })
+  vi.stubGlobal('fetch', fetchModels)
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (String(url).startsWith('/api/token/?')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            items: [
+              { id: 9, name: 'Research key', status: 1, expired_time: -1 },
+              { id: 10, name: 'Disabled key', status: 2, expired_time: -1 },
+            ],
+            total: 2,
+          },
+        },
+      }
+    }
+    if (url === '/api/user/models') {
+      return { data: { success: true, data: ['available-chat'] } }
+    }
+    return { data: { success: true, data: [] } }
+  })
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'test-secret' } },
+  })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ResearchAssistant />
+    </QueryClientProvider>
+  )
+  const user = userEvent.setup()
+  await screen.findByRole('option', { name: 'Research key' })
+  expect(
+    screen.queryByRole('option', { name: 'Disabled key' })
+  ).not.toBeInTheDocument()
+  await user.selectOptions(screen.getByLabelText('Select API token'), '9')
+  await waitFor(() =>
+    expect(screen.getByLabelText('API token')).toHaveValue('sk-test-secret')
+  )
+  expect(post).toHaveBeenCalledWith('/api/token/9/key')
+  await waitFor(() =>
+    expect(fetchModels).toHaveBeenCalledWith('/v1/models', {
+      headers: { Authorization: 'Bearer sk-test-secret' },
+    })
+  )
+  await screen.findByRole('option', { name: 'available-chat' })
+  await user.selectOptions(
+    screen.getByLabelText('Select model'),
+    'available-chat'
+  )
+  expect(screen.getByLabelText('Model')).toHaveValue('available-chat')
+})
+
+test('changing tokens replaces an unauthorized model and disables manual credentials while loading', async () => {
+  vi.mocked(api.get).mockImplementation(async (url) => {
+    if (String(url).startsWith('/api/token/?')) {
+      return {
+        data: {
+          success: true,
+          data: {
+            total: 2,
+            items: [
+              { id: 9, name: 'First key', status: 1, expired_time: -1 },
+              { id: 11, name: 'Second key', status: 1, expired_time: -1 },
+            ],
+          },
+        },
+      }
+    }
+    return { data: { success: true, data: [] } }
+  })
+  let resolveKey: (value: unknown) => void = () => {}
+  vi.spyOn(api, 'post')
+    .mockResolvedValueOnce({ data: { success: true, data: { key: 'first' } } })
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveKey = resolve
+        })
+    )
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (_url, options) => ({
+      ok: true,
+      json: async () => ({
+        data:
+          options.headers.Authorization === 'Bearer sk-first'
+            ? [{ id: 'model-a' }, { id: 'model-b' }]
+            : [{ id: 'model-a' }],
+      }),
+    }))
+  )
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ResearchAssistant />
+    </QueryClientProvider>
+  )
+  const user = userEvent.setup()
+  await screen.findByRole('option', { name: 'First key' })
+  await user.selectOptions(screen.getByLabelText('Select API token'), '9')
+  await waitFor(() =>
+    expect(screen.getByLabelText('Select model')).toBeEnabled()
+  )
+  await user.selectOptions(screen.getByLabelText('Select model'), 'model-b')
+  await user.selectOptions(screen.getByLabelText('Select API token'), '11')
+  await waitFor(() => expect(screen.getByLabelText('API token')).toBeDisabled())
+  expect(screen.getByLabelText('Model')).toHaveValue('')
+  resolveKey({ data: { success: true, data: { key: 'second' } } })
+  await waitFor(() =>
+    expect(screen.getByLabelText('Model')).toHaveValue('model-a')
+  )
+  expect(
+    screen.queryByRole('option', { name: 'model-b' })
+  ).not.toBeInTheDocument()
 })
 
 afterEach(() => {
@@ -137,7 +258,7 @@ test('a truncated answer waits for an explicit continuation and appends the next
   const first = JSON.parse(fetchMock.mock.calls[0][1].body)
   const next = JSON.parse(fetchMock.mock.calls[1][1].body)
   expect(next.documents).toEqual(first.documents)
-  expect(next.max_tokens).toBe(512)
+  expect(next.max_tokens).toBe(8192)
   expect(next.question).toContain('Explain the source evidence')
   expect(JSON.parse(next.context)).toMatchObject({
     original_question: 'Explain the source evidence',
@@ -233,15 +354,19 @@ test('imports a document and sends it with an ephemeral token', async () => {
 })
 
 test('selects multiple saved documents and confirms deletion', async () => {
-  vi.mocked(api.get).mockResolvedValueOnce({
-    data: {
-      success: true,
-      data: [
-        { id: 1, name: 'one.txt', text: 'one text' },
-        { id: 2, name: 'two.txt', text: 'two text' },
-      ],
-    },
-  })
+  vi.mocked(api.get).mockImplementation(async (url) =>
+    url === '/api/knowledge/documents'
+      ? {
+          data: {
+            success: true,
+            data: [
+              { id: 1, name: 'one.txt', text: 'one text' },
+              { id: 2, name: 'two.txt', text: 'two text' },
+            ],
+          },
+        }
+      : { data: { success: true, data: [] } }
+  )
   const remove = vi
     .spyOn(api, 'delete')
     .mockResolvedValue({ data: { success: true } })
@@ -312,4 +437,72 @@ test('attaches a backtest result and asks without a document', async () => {
     kind: 'backtest',
     final_equity_fen: 10000000,
   })
+})
+
+test('a changed question requires fresh retrieval before answering', async () => {
+  const user = userEvent.setup()
+  const client = new QueryClient()
+  const search = vi.spyOn(api, 'post').mockResolvedValue({
+    data: {
+      success: true,
+      data: [
+        {
+          document_id: '1',
+          name: 'guide',
+          text: 'E01: reset',
+          start_rune: 0,
+          end_rune: 10,
+          score: 1,
+        },
+      ],
+    },
+  })
+  const chat = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ choices: [{ message: { content: 'Reset [S1]' } }] }),
+  })
+  vi.stubGlobal('fetch', chat)
+  const view = (id: number) => {
+    const docs = [{ id, name: 'guide', text: 'E01: reset' }]
+    return (
+      <QueryClientProvider client={client}>
+        <KnowledgeSearch
+          documents={docs}
+          allDocuments={docs}
+          model='chat'
+          token='test'
+          disabled={false}
+          onBusyChange={() => {}}
+        />
+      </QueryClientProvider>
+    )
+  }
+  const { rerender } = render(view(1))
+  const query = screen.getByLabelText('Knowledge query')
+  await user.type(query, 'E01')
+  await user.click(screen.getByRole('button', { name: 'Keyword search' }))
+  const ask = await screen.findByRole('button', {
+    name: 'Ask agent using these passages',
+  })
+  await user.click(ask)
+  await screen.findByLabelText('Result title')
+  await user.clear(query)
+  expect(screen.getByLabelText('Result title')).toHaveValue('E01')
+  expect(ask).not.toBeInTheDocument()
+  await user.type(query, 'How to reset?')
+  await user.click(screen.getByRole('button', { name: 'Keyword search' }))
+  await user.click(
+    await screen.findByRole('button', {
+      name: 'Ask agent using these passages',
+    })
+  )
+  await waitFor(() => expect(chat).toHaveBeenCalledTimes(2))
+  expect(search).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(chat.mock.calls[1][1].body)).toMatchObject({
+    question: 'How to reset?',
+    documents: [{ text: 'E01: reset' }],
+  })
+  rerender(view(2))
+  expect(screen.queryByText('E01: reset')).not.toBeInTheDocument()
+  expect(screen.queryByLabelText('Result title')).not.toBeInTheDocument()
 })
